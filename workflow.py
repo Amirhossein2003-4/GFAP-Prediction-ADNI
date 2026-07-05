@@ -1,7 +1,7 @@
 import pandas as pd
 import numpy as np
 
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import StratifiedShuffleSplit
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.pipeline import Pipeline
 from sklearn.compose import ColumnTransformer
@@ -18,7 +18,7 @@ from sklearn.metrics import (
 # 1) Load data
 # =========================================================
 
-FILE_PATH = r"dataset"
+FILE_PATH = r"C:\Users\amir\the_dataset\merge\dataset_ML_ready.csv"
 
 df = pd.read_csv(FILE_PATH)
 
@@ -52,25 +52,34 @@ if missing_cols:
 df1 = df[important_cols].copy()
 
 # =========================================================
-# 2) Random split (no stratification on GFAP / target)
+# 2) Stratified split based on GFAP bins
 # =========================================================
-# توجه: استریفای‌کردن بر اساس GFAP (که خودِ target هست) حذف شد،
-# چون باعث می‌شد توزیع target بین train/test مصنوعاً یکسان بشه
-# و این می‌تونست ارزیابی مدل رو خوش‌بینانه‌تر از واقعیت نشون بده
-# (یک نوع نشتِ اطلاعات target به فرآیند split).
-# اینجا فقط ردیف‌هایی که GFAP آن‌ها NaN هست حذف می‌شن و
-# یک تقسیم کاملاً تصادفی (simple random split) انجام می‌شه.
 
+# برای stratification نباید NaN داشته باشیم
 df1 = df1.dropna(subset=["GFAP_Q_plasma"]).reset_index(drop=True)
 
-train_set, test_set = train_test_split(
-    df1,
+df1["gfap_cat"] = pd.cut(
+    df1["GFAP_Q_plasma"],
+    bins=[-np.inf, 50, 100, 150, 200, 250, np.inf],
+    labels=[1, 2, 3, 4, 5, 6]
+)
+
+split = StratifiedShuffleSplit(
+    n_splits=1,
     test_size=0.20,
     random_state=42
 )
 
-train_set = train_set.reset_index(drop=True)
-test_set = test_set.reset_index(drop=True)
+for train_idx, test_idx in split.split(df1, df1["gfap_cat"]):
+
+    strat_train_set = df1.iloc[train_idx].copy()
+    strat_test_set = df1.iloc[test_idx].copy()
+
+for dataset in (strat_train_set, strat_test_set):
+    dataset.drop("gfap_cat", axis=1, inplace=True)
+
+train_set = strat_train_set.reset_index(drop=True)
+test_set = strat_test_set.reset_index(drop=True)
 
 print(f"Train shape: {train_set.shape}")
 print(f"Test shape : {test_set.shape}")
@@ -263,7 +272,7 @@ print(
 )
 
 # =========================================================
-# 10) Candidate Model (Top 4 Features)
+# Candidate Model (Top 4 Features)
 # =========================================================
 
 candidate_cols = [
@@ -365,7 +374,6 @@ print(
         ["feature", "coefficient"]
     ].to_string(index=False)
 )
-
 # =========================================================
 # Ready for future models
 # =========================================================
