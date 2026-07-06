@@ -1,105 +1,103 @@
-"""
-GFAP Plasma Level Prediction Pipeline
-======================================
-
-This script builds and evaluates several regression models to predict
-plasma GFAP levels (GFAP_Q_plasma) from a set of AD-related biomarkers
-and demographic features (ADNI-derived dataset).
-
-Pipeline steps:
-    1. Load and validate the dataset
-    2. Perform a stratified train/test split based on GFAP bins
-    3. Preprocess features (log-transform, imputation, scaling, encoding)
-    4. Train and evaluate a full-feature Linear Regression model
-    5. Train and evaluate a reduced "top-4 feature" candidate model
-    6. Train and evaluate Decision Tree and Random Forest models
-    7. Report cross-validated RMSE for tree-based models
-"""
-
-import numpy as np
 import pandas as pd
+import numpy as np
 
+from sklearn.model_selection import (
+    StratifiedShuffleSplit,
+    cross_val_score,
+    GridSearchCV,
+    RandomizedSearchCV
+)
 from sklearn.base import BaseEstimator, TransformerMixin
-from sklearn.compose import ColumnTransformer
-from sklearn.ensemble import RandomForestRegressor
-from sklearn.impute import SimpleImputer
-from sklearn.linear_model import LinearRegression
-from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-from sklearn.model_selection import StratifiedShuffleSplit, cross_val_score
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.compose import ColumnTransformer
+from sklearn.impute import SimpleImputer
+from sklearn.preprocessing import StandardScaler, OneHotEncoder
+from sklearn.linear_model import LinearRegression
 from sklearn.tree import DecisionTreeRegressor
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.metrics import (
+    mean_squared_error,
+    r2_score,
+    mean_absolute_error
+)
 
 # =========================================================
-# Configuration
+# 1) Load data
 # =========================================================
 
 FILE_PATH = r"C:\Users\amir\the_dataset\merge\dataset_ML_ready.csv"
-TARGET = "GFAP_Q_plasma"
 
-IMPORTANT_COLS = [
-    "RID",
-    "pT217_F_plasma",
-    "AB42_F_plasma",
-    "AB40_F_plasma",
-    "AB42_AB40_F_plasma",
-    "pT217_AB42_F_plasma",
-    "NfL_Q_plasma",
-    "GFAP_Q_plasma",
-    "CENTILOIDS_amy",
-    "META_TEMPORAL_SUVR_tau",
-    "META_TEMPORAL_SUVR_tau_scaled",
-    "PTGENDER_demo",
-    "AGE_amy",
-    "PTEDUCAT_demo",
-    "PTMARRY_demo",
-    "APOE_carrier",
+df = pd.read_csv(FILE_PATH)
+
+important_cols = [
+    'RID',
+    'pT217_F_plasma',
+    'AB42_F_plasma',
+    'AB40_F_plasma',
+    'AB42_AB40_F_plasma',
+    'pT217_AB42_F_plasma',
+    'NfL_Q_plasma',
+    'GFAP_Q_plasma',
+    'CENTILOIDS_amy',
+    'META_TEMPORAL_SUVR_tau',
+    'META_TEMPORAL_SUVR_tau_scaled',
+    'PTGENDER_demo',
+    'AGE_amy',
+    'PTEDUCAT_demo',
+    'PTMARRY_demo',
+    'APOE_carrier'
 ]
 
-# Bin edges used only to create a stratification variable for the split
-GFAP_STRATIFICATION_BINS = [-np.inf, 50, 100, 150, 200, 250, np.inf]
-GFAP_STRATIFICATION_LABELS = [1, 2, 3, 4, 5, 6]
+missing_cols = set(important_cols) - set(df.columns)
+if missing_cols:
+    raise ValueError(f"Missing columns in dataset:\n{sorted(missing_cols)}")
 
-# Feature groups for the full model
-LOG_COLS = [
-    "NfL_Q_plasma",
-    "CENTILOIDS_amy",
-    "META_TEMPORAL_SUVR_tau",
-]
-
-OTHER_NUM_COLS = [
-    "pT217_F_plasma",
-    "AB42_F_plasma",
-    "AB40_F_plasma",
-    "AB42_AB40_F_plasma",
-    "pT217_AB42_F_plasma",
-    "META_TEMPORAL_SUVR_tau_scaled",
-    "AGE_amy",
-    "PTEDUCAT_demo",
-]
-
-CAT_COLS = [
-    "PTGENDER_demo",
-    "PTMARRY_demo",
-    "APOE_carrier",
-]
-
-# Feature groups for the reduced "top-4 feature" candidate model
-LOG_CANDIDATE_COLS = ["NfL_Q_plasma", "META_TEMPORAL_SUVR_tau"]
-NONLOG_CANDIDATE_COLS = ["pT217_F_plasma", "AB42_AB40_F_plasma"]
-
+df1 = df[important_cols].copy()
 
 # =========================================================
-# Custom transformer
+# 2) Stratified split based on GFAP bins
+# =========================================================
+
+df1 = df1.dropna(subset=["GFAP_Q_plasma"]).reset_index(drop=True)
+
+df1["gfap_cat"] = pd.cut(
+    df1["GFAP_Q_plasma"],
+    bins=[-np.inf, 50, 100, 150, 200, 250, np.inf],
+    labels=[1, 2, 3, 4, 5, 6]
+)
+
+split = StratifiedShuffleSplit(n_splits=1, test_size=0.20, random_state=42)
+
+for train_idx, test_idx in split.split(df1, df1["gfap_cat"]):
+    strat_train_set = df1.iloc[train_idx].copy()
+    strat_test_set = df1.iloc[test_idx].copy()
+
+for dataset in (strat_train_set, strat_test_set):
+    dataset.drop("gfap_cat", axis=1, inplace=True)
+
+train_set = strat_train_set.reset_index(drop=True)
+test_set = strat_test_set.reset_index(drop=True)
+
+print(f"Train shape: {train_set.shape}")
+print(f"Test shape : {test_set.shape}")
+
+# =========================================================
+# 3) Split X and y
+# =========================================================
+
+TARGET = "GFAP_Q_plasma"
+
+y_train = train_set[TARGET].copy()
+y_test = test_set[TARGET].copy()
+
+X_train_raw = train_set.drop(columns=[TARGET])
+X_test_raw = test_set.drop(columns=[TARGET])
+
+# =========================================================
+# 4) Custom Log Transformer
 # =========================================================
 
 class LogTransformer(BaseEstimator, TransformerMixin):
-    """Apply a log1p transform to the specified columns.
-
-    Non-numeric values are coerced to NaN, and negative values (which are
-    invalid for a log transform) are also replaced with NaN before the
-    transform is applied.
-    """
 
     def __init__(self, columns=None):
         self.columns = columns
@@ -109,12 +107,10 @@ class LogTransformer(BaseEstimator, TransformerMixin):
 
     def transform(self, X):
         X = X.copy()
-
         for col in self.columns:
-            series = pd.to_numeric(X[col], errors="coerce")
-            series = series.where(series >= 0, np.nan)
-            X[col] = np.log1p(series)
-
+            s = pd.to_numeric(X[col], errors="coerce")
+            s = s.where(s >= 0, np.nan)
+            X[col] = np.log1p(s)
         return X
 
     def get_feature_names_out(self, input_features=None):
@@ -122,248 +118,245 @@ class LogTransformer(BaseEstimator, TransformerMixin):
             return np.asarray(input_features, dtype=object)
         return np.asarray(self.columns, dtype=object)
 
-
 # =========================================================
-# Helper functions
-# =========================================================
-
-def load_dataset(file_path: str, columns: list) -> pd.DataFrame:
-    """Load the dataset and validate that all required columns are present."""
-    df = pd.read_csv(file_path)
-
-    missing_cols = set(columns) - set(df.columns)
-    if missing_cols:
-        raise ValueError(f"Missing columns in dataset:\n{sorted(missing_cols)}")
-
-    return df[columns].copy()
-
-
-def stratified_split(df: pd.DataFrame, target_col: str, test_size: float = 0.20,
-                      random_state: int = 42):
-    """Perform a stratified train/test split based on binned target values.
-
-    Stratification ensures both splits have a similar distribution of
-    GFAP values, which is important given the skewed nature of biomarker data.
-    """
-    # Stratification requires no missing values in the target column
-    df = df.dropna(subset=[target_col]).reset_index(drop=True)
-
-    df["gfap_cat"] = pd.cut(
-        df[target_col],
-        bins=GFAP_STRATIFICATION_BINS,
-        labels=GFAP_STRATIFICATION_LABELS,
-    )
-
-    splitter = StratifiedShuffleSplit(
-        n_splits=1, test_size=test_size, random_state=random_state
-    )
-
-    for train_idx, test_idx in splitter.split(df, df["gfap_cat"]):
-        train_set = df.iloc[train_idx].copy()
-        test_set = df.iloc[test_idx].copy()
-
-    train_set = train_set.drop(columns=["gfap_cat"]).reset_index(drop=True)
-    test_set = test_set.drop(columns=["gfap_cat"]).reset_index(drop=True)
-
-    return train_set, test_set
-
-
-def build_ohe() -> OneHotEncoder:
-    """Build a OneHotEncoder compatible with both old and new sklearn versions."""
-    try:
-        return OneHotEncoder(handle_unknown="ignore", sparse_output=False)
-    except TypeError:
-        return OneHotEncoder(handle_unknown="ignore", sparse=False)
-
-
-def evaluate_model(model, X_train, y_train, X_test, y_test, model_name: str):
-    """Fit-independent evaluation helper: prints train/test metrics."""
-    y_pred_train = model.predict(X_train)
-    y_pred_test = model.predict(X_test)
-
-    rmse = np.sqrt(mean_squared_error(y_test, y_pred_test))
-
-    print(f"\n===== {model_name} =====")
-    print(f"Train R² : {r2_score(y_train, y_pred_train):.4f}")
-    print(f"Test  R² : {r2_score(y_test, y_pred_test):.4f}")
-    print(f"Test RMSE: {rmse:.4f}")
-    print(f"Test MAE : {mean_absolute_error(y_test, y_pred_test):.4f}")
-
-    return y_pred_train, y_pred_test, rmse
-
-
-def print_feature_importance(feature_names, coefficients, title: str):
-    """Print model coefficients sorted by absolute magnitude."""
-    coef_df = pd.DataFrame({"feature": feature_names, "coefficient": coefficients})
-    coef_df["abs_coef"] = coef_df["coefficient"].abs()
-    coef_df = coef_df.sort_values("abs_coef", ascending=False).reset_index(drop=True)
-
-    print(f"\n===== {title} =====")
-    print(coef_df[["feature", "coefficient"]].to_string(index=False))
-
-
-# =========================================================
-# Main pipeline
+# 5) Feature groups (Full model)
 # =========================================================
 
-def main():
-    # ---------------------------------------------------
-    # 1) Load data
-    # ---------------------------------------------------
-    df = load_dataset(FILE_PATH, IMPORTANT_COLS)
+log_cols = ['NfL_Q_plasma', 'CENTILOIDS_amy', 'META_TEMPORAL_SUVR_tau']
 
-    # ---------------------------------------------------
-    # 2) Stratified train/test split
-    # ---------------------------------------------------
-    train_set, test_set = stratified_split(df, TARGET)
+other_num_cols = [
+    'pT217_F_plasma', 'AB42_F_plasma', 'AB40_F_plasma',
+    'AB42_AB40_F_plasma', 'pT217_AB42_F_plasma',
+    'META_TEMPORAL_SUVR_tau_scaled', 'AGE_amy', 'PTEDUCAT_demo'
+]
 
-    print(f"Train shape: {train_set.shape}")
-    print(f"Test shape : {test_set.shape}")
+cat_cols = ['PTGENDER_demo', 'PTMARRY_demo', 'APOE_carrier']
 
-    # ---------------------------------------------------
-    # 3) Split features and target
-    # ---------------------------------------------------
-    y_train = train_set[TARGET].copy()
-    y_test = test_set[TARGET].copy()
+# =========================================================
+# 6) Pipelines (Full model)
+# =========================================================
 
-    X_train_raw = train_set.drop(columns=[TARGET])
-    X_test_raw = test_set.drop(columns=[TARGET])
+log_pipeline = Pipeline([
+    ('log', LogTransformer(columns=log_cols)),
+    ('imputer', SimpleImputer(strategy='median')),
+    ('scaler', StandardScaler())
+])
 
-    # ---------------------------------------------------
-    # 4) Preprocessing pipelines (full feature set)
-    # ---------------------------------------------------
-    log_pipeline = Pipeline([
-        ("log", LogTransformer(columns=LOG_COLS)),
-        ("imputer", SimpleImputer(strategy="median")),
-        ("scaler", StandardScaler()),
-    ])
+num_pipeline = Pipeline([
+    ('imputer', SimpleImputer(strategy='median')),
+    ('scaler', StandardScaler())
+])
 
-    num_pipeline = Pipeline([
-        ("imputer", SimpleImputer(strategy="median")),
-        ("scaler", StandardScaler()),
-    ])
+try:
+    encoder = OneHotEncoder(handle_unknown='ignore', sparse_output=False)
+except TypeError:
+    encoder = OneHotEncoder(handle_unknown='ignore', sparse=False)
 
-    cat_pipeline = Pipeline([
-        ("imputer", SimpleImputer(strategy="most_frequent")),
-        ("onehot", build_ohe()),
-    ])
+cat_pipeline = Pipeline([
+    ('imputer', SimpleImputer(strategy='most_frequent')),
+    ('onehot', encoder)
+])
 
-    full_pipeline = ColumnTransformer([
-        ("log_num", log_pipeline, LOG_COLS),
-        ("other_num", num_pipeline, OTHER_NUM_COLS),
-        ("cat", cat_pipeline, CAT_COLS),
-    ])
+full_pipeline = ColumnTransformer([
+    ('log_num', log_pipeline, log_cols),
+    ('other_num', num_pipeline, other_num_cols),
+    ('cat', cat_pipeline, cat_cols)
+])
 
-    X_train_prepared = full_pipeline.fit_transform(X_train_raw)
-    X_test_prepared = full_pipeline.transform(X_test_raw)
+# =========================================================
+# 7) Preprocessing (fit روی train، transform روی test)
+# =========================================================
 
-    print(f"\nX_train_prepared: {X_train_prepared.shape}")
-    print(f"X_test_prepared : {X_test_prepared.shape}")
+X_train_prepared = full_pipeline.fit_transform(X_train_raw)
+X_test_prepared = full_pipeline.transform(X_test_raw)
 
-    feature_names = full_pipeline.get_feature_names_out()
+print(f"\nX_train_prepared: {X_train_prepared.shape}")
+print(f"X_test_prepared : {X_test_prepared.shape}")
 
-    # ---------------------------------------------------
-    # 5) Full Linear Regression model
-    # ---------------------------------------------------
-    lin_reg = LinearRegression()
-    lin_reg.fit(X_train_prepared, y_train)
+feature_names = full_pipeline.get_feature_names_out()
 
-    evaluate_model(
-        lin_reg, X_train_prepared, y_train, X_test_prepared, y_test,
-        model_name="FULL MODEL",
+# =========================================================
+# 8) Baseline: Full Linear Regression (فقط برای بررسی اولیه)
+# =========================================================
+
+lin_reg = LinearRegression()
+lin_reg.fit(X_train_prepared, y_train)
+
+# روی full model فقط train R² رو گزارش می‌کنیم (نه تست) چون این baseline اکتشافیه
+y_pred_train = lin_reg.predict(X_train_prepared)
+
+print("\n===== FULL MODEL (train-only check) =====")
+print(f"Train R² : {r2_score(y_train, y_pred_train):.4f}")
+
+coef_df = pd.DataFrame({
+    "feature": feature_names,
+    "coefficient": lin_reg.coef_
+})
+coef_df["abs_coef"] = coef_df["coefficient"].abs()
+coef_df = coef_df.sort_values("abs_coef", ascending=False).reset_index(drop=True)
+
+print("\n===== FEATURE IMPORTANCE (Full model) =====")
+print(coef_df[["feature", "coefficient"]].to_string(index=False))
+
+# =========================================================
+# 9) Candidate feature set (Top 4 Features)
+# =========================================================
+
+candidate_cols = [
+    'NfL_Q_plasma',
+    'pT217_F_plasma',
+    'AB42_AB40_F_plasma',
+    'META_TEMPORAL_SUVR_tau'
+]
+
+log_candidate_cols = ['NfL_Q_plasma', 'META_TEMPORAL_SUVR_tau']
+nonlog_candidate_cols = ['pT217_F_plasma', 'AB42_AB40_F_plasma']
+
+candidate_pipeline = ColumnTransformer([
+    (
+        'log_num',
+        Pipeline([
+            ('log', LogTransformer(columns=log_candidate_cols)),
+            ('imputer', SimpleImputer(strategy='median')),
+            ('scaler', StandardScaler())
+        ]),
+        log_candidate_cols
+    ),
+    (
+        'num',
+        Pipeline([
+            ('imputer', SimpleImputer(strategy='median')),
+            ('scaler', StandardScaler())
+        ]),
+        nonlog_candidate_cols
     )
+])
 
-    print_feature_importance(
-        feature_names, lin_reg.coef_, title="FEATURE IMPORTANCE"
+X_train_cand = candidate_pipeline.fit_transform(X_train_raw)
+X_test_cand = candidate_pipeline.transform(X_test_raw)
+
+cand_feature_names = candidate_pipeline.get_feature_names_out()
+
+# =========================================================
+# 10) Model comparison با Cross-Validation (فقط روی train)
+# =========================================================
+
+def cv_report(model, name, X, y, cv=10):
+    scores = cross_val_score(
+        model, X, y,
+        scoring="neg_mean_squared_error",
+        cv=cv, n_jobs=-1
     )
+    rmse_scores = np.sqrt(-scores)
+    print(f"\n===== {name} - Cross Validation (train only) =====")
+    print("RMSE per fold:", np.round(rmse_scores, 4))
+    print(f"Mean RMSE: {rmse_scores.mean():.4f}")
+    print(f"Std RMSE : {rmse_scores.std():.4f}")
+    return rmse_scores
 
-    # ---------------------------------------------------
-    # 6) Candidate model (top 4 features)
-    # ---------------------------------------------------
-    candidate_pipeline = ColumnTransformer([
-        (
-            "log_num",
-            Pipeline([
-                ("log", LogTransformer(columns=LOG_CANDIDATE_COLS)),
-                ("imputer", SimpleImputer(strategy="median")),
-                ("scaler", StandardScaler()),
-            ]),
-            LOG_CANDIDATE_COLS,
-        ),
-        (
-            "num",
-            Pipeline([
-                ("imputer", SimpleImputer(strategy="median")),
-                ("scaler", StandardScaler()),
-            ]),
-            NONLOG_CANDIDATE_COLS,
-        ),
-    ])
+# --- Linear Regression ---
+lin_reg_cand = LinearRegression()
+cv_report(lin_reg_cand, "LINEAR REGRESSION", X_train_cand, y_train)
 
-    X_train_cand = candidate_pipeline.fit_transform(X_train_raw)
-    X_test_cand = candidate_pipeline.transform(X_test_raw)
+# --- Decision Tree ---
+tree_reg_cand = DecisionTreeRegressor(random_state=42)
+cv_report(tree_reg_cand, "DECISION TREE", X_train_cand, y_train)
 
-    lin_reg_cand = LinearRegression()
-    lin_reg_cand.fit(X_train_cand, y_train)
+# --- Random Forest ---
+rf_reg_cand = RandomForestRegressor(n_estimators=200, random_state=42, n_jobs=-1)
+cv_report(rf_reg_cand, "RANDOM FOREST", X_train_cand, y_train)
 
-    evaluate_model(
-        lin_reg_cand, X_train_cand, y_train, X_test_cand, y_test,
-        model_name="TOP 4 FEATURE MODEL",
-    )
+# =========================================================
+# 11) Hyperparameter Tuning (فقط روی train، با CV)
+# =========================================================
 
-    cand_feature_names = candidate_pipeline.get_feature_names_out()
-    print_feature_importance(
-        cand_feature_names, lin_reg_cand.coef_, title="TOP 4 COEFFICIENTS"
-    )
+# ---------- GridSearchCV ----------
+param_grid = {
+    "n_estimators": [100, 150, 200, 300],
+    "min_samples_split": [2, 5, 10, 12],
+    "min_samples_leaf": [1, 2, 3, 4],
+    "max_depth": [None]
+}
 
-    print("\nDataset ready for ML.")
+grid_search = GridSearchCV(
+    RandomForestRegressor(random_state=42, n_jobs=-1),
+    param_grid,
+    cv=5,
+    scoring="neg_mean_squared_error",
+    n_jobs=-1,
+    return_train_score=True
+)
 
-    # ---------------------------------------------------
-    # 7) Decision Tree model (candidate features)
-    # ---------------------------------------------------
-    tree_reg_cand = DecisionTreeRegressor(random_state=42)
-    tree_reg_cand.fit(X_train_cand, y_train)
+grid_search.fit(X_train_cand, y_train)
 
-    evaluate_model(
-        tree_reg_cand, X_train_cand, y_train, X_test_cand, y_test,
-        model_name="DECISION TREE MODEL",
-    )
+print("\n===== GRID SEARCH RESULTS (train only) =====")
+print("Best Params:", grid_search.best_params_)
+print("Best CV RMSE:", np.sqrt(-grid_search.best_score_))
 
-    tree_scores = cross_val_score(
-        tree_reg_cand, X_train_cand, y_train,
-        scoring="neg_mean_squared_error", cv=10,
-    )
-    tree_rmse_scores = np.sqrt(-tree_scores)
+# ---------- RandomizedSearchCV ----------
+param_distributions = {
+    "n_estimators": np.arange(50, 501, 10),
+    "min_samples_split": np.arange(2, 21),
+    "min_samples_leaf": np.arange(1, 11),
+    "max_depth": [None]
+}
 
-    print("\n===== DECISION TREE CROSS VALIDATION =====")
-    print("RMSE Scores:", tree_rmse_scores)
-    print("Mean RMSE:", tree_rmse_scores.mean())
-    print("Standard deviation:", tree_rmse_scores.std())
+random_search = RandomizedSearchCV(
+    RandomForestRegressor(random_state=42, n_jobs=-1),
+    param_distributions=param_distributions,
+    n_iter=50,
+    cv=5,
+    scoring="neg_mean_squared_error",
+    random_state=42,
+    n_jobs=-1,
+    return_train_score=True
+)
 
-    # ---------------------------------------------------
-    # 8) Random Forest model (candidate features)
-    # ---------------------------------------------------
-    rf_reg_cand = RandomForestRegressor(
-        n_estimators=200, random_state=42, n_jobs=-1
-    )
-    rf_reg_cand.fit(X_train_cand, y_train)
+random_search.fit(X_train_cand, y_train)
 
-    evaluate_model(
-        rf_reg_cand, X_train_cand, y_train, X_test_cand, y_test,
-        model_name="RANDOM FOREST MODEL",
-    )
+print("\n===== RANDOMIZED SEARCH RESULTS (train only) =====")
+print("Best Params:", random_search.best_params_)
+print("Best CV RMSE:", np.sqrt(-random_search.best_score_))
 
-    rf_scores = cross_val_score(
-        rf_reg_cand, X_train_cand, y_train,
-        scoring="neg_mean_squared_error", cv=10, n_jobs=-1,
-    )
-    rf_rmse_scores = np.sqrt(-rf_scores)
+# =========================================================
+# 12) انتخاب بهترین مدل بین Grid و Randomized
+# =========================================================
 
-    print("\n===== RANDOM FOREST CROSS VALIDATION =====")
-    print("RMSE Scores:", rf_rmse_scores)
-    print("Mean RMSE:", rf_rmse_scores.mean())
-    print("Standard deviation:", rf_rmse_scores.std())
+grid_rmse = np.sqrt(-grid_search.best_score_)
+random_rmse_cv = np.sqrt(-random_search.best_score_)
 
+if grid_rmse <= random_rmse_cv:
+    best_model = grid_search.best_estimator_
+    print(f"\n>>> Selected: GridSearch best model (CV RMSE={grid_rmse:.4f})")
+else:
+    best_model = random_search.best_estimator_
+    print(f"\n>>> Selected: RandomizedSearch best model (CV RMSE={random_rmse_cv:.4f})")
 
-if __name__ == "__main__":
-    main()
+# =========================================================
+# 13) ارزیابی نهایی روی TEST SET (فقط یک‌بار، در آخر)
+# =========================================================
+
+y_pred_test = best_model.predict(X_test_cand)
+
+test_rmse = np.sqrt(mean_squared_error(y_test, y_pred_test))
+test_mae = mean_absolute_error(y_test, y_pred_test)
+test_r2 = r2_score(y_test, y_pred_test)
+
+print("\n===== FINAL TEST SET EVALUATION =====")
+print(f"Test R²  : {test_r2:.4f}")
+print(f"Test RMSE: {test_rmse:.4f}")
+print(f"Test MAE : {test_mae:.4f}")
+
+# =========================================================
+# 14) Feature Importance نهایی
+# =========================================================
+
+importance_df = pd.DataFrame({
+    "feature": candidate_cols,
+    "importance": best_model.feature_importances_
+}).sort_values(by="importance", ascending=False)
+
+print("\n===== FINAL MODEL FEATURE IMPORTANCE =====")
+print(importance_df.to_string(index=False))
+
+print("\nDone.")
