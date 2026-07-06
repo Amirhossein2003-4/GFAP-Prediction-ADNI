@@ -1,158 +1,178 @@
-# GFAP Prediction from Alzheimer's Disease Biomarkers
+# GFAP Prediction in Alzheimer's Disease Using Plasma Biomarkers and Machine Learning
 
-A machine learning project investigating the prediction of plasma GFAP levels using Alzheimer's disease biomarkers derived from ADNI-based data.
+## Overview
 
-## Project Overview
+This project investigates the prediction of plasma GFAP (Glial Fibrillary Acidic Protein), a biomarker associated with neurodegeneration and Alzheimer's disease, using plasma biomarkers, imaging-derived measures, and demographic variables from the ADNI dataset.
 
-Glial Fibrillary Acidic Protein (GFAP) is an emerging biomarker associated with astrocyte activation and neurodegeneration. This project evaluates the ability of several Alzheimer's disease biomarkers to predict plasma GFAP levels using multiple machine learning approaches.
+The objective was to compare multiple machine learning approaches and identify the most informative predictors of GFAP levels.
+## Biological Background
 
-The workflow includes:
+Alzheimer's disease is characterized by the accumulation of amyloid-beta plaques, tau pathology, neurodegeneration, and neuroinflammation. Identifying accessible biomarkers that reflect these processes is a major goal of current Alzheimer's disease research.
 
-* Data validation and preprocessing
-* Stratified train-test splitting
-* Missing value imputation
-* Log transformation of skewed biomarkers
-* Feature scaling and encoding
-* Linear Regression
-* Decision Tree Regression
-* Random Forest Regression
-* Cross-validation analysis
+GFAP (Glial Fibrillary Acidic Protein) is a marker of astrocyte activation and reactive gliosis. Elevated plasma GFAP levels have been associated with amyloid pathology, disease progression, and cognitive decline, making GFAP a promising biomarker for early disease detection and monitoring.
+
+Several biological markers may contribute to GFAP variation:
+
+* NfL (Neurofilament Light Chain) reflects axonal injury and neurodegeneration.
+* pT217 is a tau phosphorylation biomarker strongly associated with Alzheimer's disease pathology.
+* The Aβ42/Aβ40 ratio reflects amyloid-beta deposition and cerebral amyloidosis.
+* Temporal Tau SUVR derived from PET imaging reflects regional tau burden in the brain.
+
+Understanding how these biomarkers jointly predict GFAP levels may provide insight into the biological relationships among neurodegeneration, amyloid pathology, tau pathology, and astrocytic responses.
+
+---
+
+## Biological Interpretation of Results
+
+The final Random Forest model identified NfL as the strongest predictor of plasma GFAP levels, followed by the Aβ42/Aβ40 ratio, pT217, and temporal tau burden.
+
+This finding is biologically plausible because astrocytic activation often occurs alongside neuronal injury and neurodegenerative processes. The strong contribution of NfL suggests that GFAP levels may be closely linked to ongoing neuronal damage, while amyloid and tau biomarkers contribute additional information regarding Alzheimer's disease pathology.
+
+Although this analysis does not establish causality, the results highlight meaningful associations between blood-based biomarkers and astrocytic activation in the ADNI cohort.
+
+---
 
 ## Dataset
 
-The analysis was performed on a processed dataset containing 600 participants and the following biomarker categories:
+Source: ADNI (Alzheimer's Disease Neuroimaging Initiative)
 
-### Plasma Biomarkers
+The analysis included:
 
-* pT217
-* NfL
-* GFAP
-* Aβ42
-* Aβ40
-* Aβ42/Aβ40 ratio
-* pT217/Aβ42 ratio
+* Plasma biomarkers:
 
-### Imaging Biomarkers
+  * NfL (Neurofilament Light Chain)
+  * pT217
+  * Aβ42
+  * Aβ40
+  * Aβ42/Aβ40 ratio
+  * pT217/Aβ42 ratio
 
-* Amyloid PET (Centiloids)
-* Tau PET (Meta Temporal SUVR)
+* Imaging biomarkers:
 
-### Demographic Variables
+  * Amyloid Centiloids
+  * Temporal Tau SUVR
 
-* Age
-* Sex
-* Education
-* Marital Status
-* APOE Carrier Status
+* Demographic variables:
 
-The dataset is not included in this repository due to data access restrictions.
+  * Age
+  * Sex
+  * Education
+  * Marital status
+  * APOE carrier status
+
+Target variable:
+
+* GFAP_Q_plasma
+
+---
 
 ## Data Processing
 
-The preprocessing pipeline includes:
+The workflow included:
 
-* Stratified train-test split (80/20)
-* Median imputation for numerical features
-* Most-frequent imputation for categorical variables
-* Log1p transformation for skewed biomarkers
-* Standardization using StandardScaler
-* One-Hot Encoding for categorical variables
+* Stratified train/test split based on GFAP categories
+* Missing value imputation
+* Log transformation of skewed biomarkers
+* Standardization of numerical variables
+* One-hot encoding of categorical variables
+* Feature selection based on linear regression coefficients
 
-## Feature Selection
+Train/Test Split:
 
-Linear regression coefficient analysis identified four dominant predictors of GFAP:
+* Training set: 480 samples
+* Test set: 120 samples
+
+---
+
+## Candidate Biomarkers
+
+Feature selection identified four major predictors:
 
 1. NfL_Q_plasma
 2. pT217_F_plasma
 3. AB42_AB40_F_plasma
 4. META_TEMPORAL_SUVR_tau
 
-A reduced model was subsequently constructed using only these four biomarkers.
+These variables were used for subsequent model development and optimization.
 
-## Results
+---
 
-### Full Linear Regression Model
+## Models Evaluated
 
-All biomarkers and demographic variables included.
+### Linear Regression
 
-| Metric    | Value |
-| --------- | ----: |
-| Train R²  | 0.491 |
-| Test R²   | 0.558 |
-| Test RMSE | 66.39 |
-| Test MAE  | 46.72 |
+10-Fold Cross Validation
 
-### Reduced Linear Regression Model (Top 4 Features)
-
-Only the four strongest predictors included.
-
-| Metric    | Value |
-| --------- | ----: |
-| Train R²  | 0.466 |
-| Test R²   | 0.530 |
-| Test RMSE | 68.51 |
-| Test MAE  | 47.70 |
-
-The reduced model retained most of the predictive performance while using substantially fewer variables.
+* Mean RMSE: 69.95
 
 ### Decision Tree Regression
 
-| Metric    | Value |
-| --------- | ----: |
-| Train R²  | 1.000 |
-| Test R²   | 0.345 |
-| Test RMSE | 80.84 |
-| Test MAE  | 46.13 |
+10-Fold Cross Validation
 
-Cross-validation confirmed severe overfitting. The model memorized the training data but generalized poorly to unseen samples.
+* Mean RMSE: 79.45
 
 ### Random Forest Regression
 
-Using only the four selected biomarkers:
+10-Fold Cross Validation
 
-* NfL_Q_plasma
-* pT217_F_plasma
-* AB42_AB40_F_plasma
-* META_TEMPORAL_SUVR_tau
+* Mean RMSE: 62.33
 
-| Metric    | Value |
-| --------- | ----: |
-| Train R²  | 0.942 |
-| Test R²   | 0.659 |
-| Test RMSE | 58.36 |
-| Test MAE  | 36.08 |
+Random Forest achieved the best overall performance and was selected for hyperparameter optimization.
 
-### Random Forest Cross-Validation
+---
 
-| Metric             | Value |
-| ------------------ | ----: |
-| Mean RMSE          | 62.33 |
-| Standard Deviation | 12.86 |
+## Hyperparameter Optimization
 
-Random Forest achieved the strongest predictive performance among all evaluated models, outperforming both full and reduced linear regression models while maintaining reasonable generalization.
+Two approaches were evaluated:
 
-## Key Findings
+* GridSearchCV
+* RandomizedSearchCV
 
-* NfL was the strongest predictor of plasma GFAP.
-* A small set of four biomarkers captured most of the predictive signal.
-* Decision Trees severely overfit the dataset.
-* Random Forest substantially improved prediction accuracy.
-* Non-linear relationships appear to exist between GFAP and Alzheimer's disease biomarkers.
+Best model:
 
-## Future Work
+* Random Forest Regressor
+* n_estimators = 150
+* min_samples_split = 3
+* min_samples_leaf = 6
 
-* Hyperparameter optimization
-* Randomized Search / Grid Search
-* Feature importance analysis
-* Gradient Boosting
-* XGBoost
-* SHAP explainability
-* External validation on independent cohorts
+---
 
-## Author
+## Final Test Set Performance
 
-Amirhossein
-amirhossein070905@gmail.com
-tell : @itsamirhosseingadimi
-Medical Student | Machine Learning Enthusiast
-First public machine learning project combining neurodegenerative biomarkers and predictive modeling.
+Evaluation was performed once on the held-out test set after model selection.
+
+| Metric | Value |
+| ------ | ----: |
+| R²     | 0.632 |
+| RMSE   | 60.57 |
+| MAE    | 39.54 |
+
+---
+
+## Feature Importance (Final Random Forest Model)
+
+| Feature                | Importance |
+| ---------------------- | ---------: |
+| NfL_Q_plasma           |      0.489 |
+| AB42_AB40_F_plasma     |      0.313 |
+| pT217_F_plasma         |      0.129 |
+| META_TEMPORAL_SUVR_tau |      0.070 |
+
+NfL was the strongest predictor of plasma GFAP levels in this analysis.
+
+---
+
+## Technologies
+
+* Python
+* Pandas
+* NumPy
+* Scikit-learn
+
+---
+
+## Disclaimer
+
+This project was developed for educational and machine learning practice purposes using ADNI-derived data and follows concepts presented in Hands-On Machine Learning with Scikit-Learn, Keras & TensorFlow by Aurélien Géron.
+
+The goal was to practice building a complete machine learning workflow on a biomedical dataset rather than to develop a clinical prediction tool.
